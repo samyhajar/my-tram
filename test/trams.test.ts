@@ -1,10 +1,28 @@
 import assert from 'node:assert/strict'
 import { afterEach, beforeEach, mock, test } from 'node:test'
-import { reachable, sentence, speech, type Config, type Monitor, type MonitorDeparture } from '../lib/trams.ts'
+import {
+  reachable,
+  sentence,
+  speech,
+  type Config,
+  type Departure,
+  type Monitor,
+  type MonitorDeparture,
+} from '../lib/trams.ts'
 
 const DIVA = '60201184'
 const config: Config = {
-  stops: [{ diva: DIVA, walkMinutes: 6, lines: [{ name: '41', direction: 'H' }, { name: '40', direction: 'H' }] }],
+  stops: [
+    {
+      diva: DIVA,
+      name: 'Schottentor',
+      walkMinutes: 6,
+      lines: [
+        { name: '41', direction: 'H', towards: 'Pötzleinsdorf' },
+        { name: '40', direction: 'H', towards: 'Herbeckstraße' },
+      ],
+    },
+  ],
 }
 
 // A departure `countdown` minutes from now; `extra` adds or overrides fields.
@@ -22,6 +40,10 @@ const monitor = (name: string, towards: string, direction: string, departure: Mo
 })
 const LANG = (stop: string) => `<lang xml:lang="de-DE">${stop}</lang>`
 
+// What `sentence` gets for a normal run of my tram; tests override single fields.
+const tram: Departure = { stop: 'Scheibenbergstraße', line: '41', towards: 'Schottentor', countdown: 18, leaveIn: 10 }
+const START = `From ${LANG('Scheibenbergstraße')}, line 41 to ${LANG('Schottentor')} leaves in 18 minutes`
+
 // The clock only moves when a test says so. Every test starts with the 15 s fair-use window already over.
 mock.timers.enable({ apis: ['Date'], now: Date.now() })
 beforeEach(() => mock.timers.tick(15_000))
@@ -35,15 +57,15 @@ test('merges monitors and removes duplicate departures', () => {
 test('works when timeReal and vehicle are missing', () => {
   const planned = { departureTime: { timePlanned: '2026-12-15T20:19:00.000+0100', countdown: 9 } }
   assert.deepEqual(reachable([monitor('41', 'Pötzleinsdorf', 'H', [planned])], config), [
-    { line: '41', towards: 'Pötzleinsdorf', countdown: 9, leaveIn: 3 },
+    { stop: 'Schottentor', line: '41', towards: 'Pötzleinsdorf', countdown: 9, leaveIn: 3 },
   ])
 })
 
-test('prefers the vehicle over the line, and does not match on towards', () => {
+test('prefers the vehicle over the line, and keeps a short run with the place where it ends', () => {
   const shortRun = dep(9, { vehicle: { name: '41', towards: 'Gersthof', direction: 'H' } })
   const otherWay = dep(12, { vehicle: { name: '41', towards: 'Schottentor U', direction: 'R' } })
   assert.deepEqual(reachable([monitor('41', 'Pötzleinsdorf', 'H', [shortRun, otherWay])], config), [
-    { line: '41', towards: 'Gersthof', countdown: 9, leaveIn: 3 },
+    { stop: 'Schottentor', line: '41', towards: 'Pötzleinsdorf', endsAt: 'Gersthof', countdown: 9, leaveIn: 3 },
   ])
 })
 
@@ -66,49 +88,58 @@ test('sorts by soonest across lines', () => {
   assert.deepEqual(reachable(monitors, config).map((d) => [d.line, d.countdown]), [['41', 9], ['40', 12], ['41', 17]])
 })
 
-test('strips trailing S and U markers from names', () => {
-  const towards = (name: string) => reachable([monitor('41', name, 'H', [dep(9)])], config)[0].towards
-  assert.equal(towards('Bhf. Meidling S U'), 'Bhf. Meidling')
-  assert.equal(towards('Schottentor U '), 'Schottentor')
-  assert.equal(towards('Praterstern S'), 'Praterstern')
-  assert.equal(towards('Pötzleinsdorf'), 'Pötzleinsdorf')
+test('cleans up the name of the place where a tram ends: S and U markers, and the depot part', () => {
+  const endsAt = (name: string) => reachable([monitor('41', name, 'H', [dep(9)])], config)[0].endsAt
+  assert.equal(endsAt('Bhf. Meidling S U'), 'Bhf. Meidling')
+  assert.equal(endsAt('Schottentor U '), 'Schottentor')
+  assert.equal(endsAt('Praterstern S'), 'Praterstern')
+  assert.equal(endsAt('Sternwartestraße, Betriebsbhf. Gürtel'), 'Sternwartestraße')
+  assert.equal(endsAt('Ottakring, Maroltingergasse'), 'Ottakring, Maroltingergasse')
+  assert.equal(endsAt('Pötzleinsdorf U'), undefined) // the normal destination, once the marker is gone
 })
 
-test('says the next departure, when to leave and the one after', () => {
-  const said = sentence([
-    { line: '41', towards: 'Schottentor', countdown: 9, leaveIn: 3 },
-    { line: '41', towards: 'Schottentor', countdown: 17, leaveIn: 11 },
-    { line: '41', towards: 'Schottentor', countdown: 25, leaveIn: 19 },
-  ])
-  assert.equal(said, `Line 41 to ${LANG('Schottentor')} leaves in 9 minutes. Leave in 3 minutes. The one after that is in 17 minutes.`)
+test('says the stop, the next departure, when to leave home and the one after', () => {
+  const said = sentence([tram, { ...tram, countdown: 25, leaveIn: 17 }, { ...tram, countdown: 33, leaveIn: 25 }])
+  assert.equal(said, `${START}. Leave home in 10 minutes. The one after that is in 25 minutes.`)
+})
+
+test('says where the second tram ends when it is a short run', () => {
+  const said = sentence([tram, { ...tram, countdown: 25, leaveIn: 17, endsAt: 'Sternwartestraße' }])
+  assert.equal(
+    said,
+    `${START}. Leave home in 10 minutes. The one after that is in 25 minutes, but it only goes as far as ${LANG('Sternwartestraße')}.`,
+  )
+})
+
+test('says where the first tram ends when it is a short run', () => {
+  assert.equal(
+    sentence([{ ...tram, endsAt: 'Sternwartestraße' }]),
+    `${START}, but it only goes as far as ${LANG('Sternwartestraße')}. Leave home in 10 minutes.`,
+  )
 })
 
 test('says "Leave now!" when there is no time to spare', () => {
-  assert.equal(
-    sentence([{ line: '41', towards: 'Schottentor', countdown: 6, leaveIn: 0 }]),
-    `Line 41 to ${LANG('Schottentor')} leaves in 6 minutes. Leave now!`,
-  )
+  assert.equal(sentence([{ ...tram, leaveIn: 0 }]), `${START}. Leave now!`)
 })
 
 test('says "1 minute", not "1 minutes"', () => {
   assert.equal(
-    sentence([
-      { line: '41', towards: 'Schottentor', countdown: 1, leaveIn: 1 },
-      { line: '41', towards: 'Schottentor', countdown: 2, leaveIn: 1 },
-    ]),
-    `Line 41 to ${LANG('Schottentor')} leaves in 1 minute. Leave in 1 minute. The one after that is in 2 minutes.`,
+    sentence([{ ...tram, countdown: 1, leaveIn: 1 }, { ...tram, countdown: 2, leaveIn: 2 }]),
+    `From ${LANG('Scheibenbergstraße')}, line 41 to ${LANG('Schottentor')} leaves in 1 minute. Leave home in 1 minute. The one after that is in 2 minutes.`,
   )
-  assert.match(sentence([{ line: '41', towards: 'X', countdown: 9, leaveIn: 3 }, { line: '41', towards: 'X', countdown: 1, leaveIn: 0 }]), /is in 1 minute\.$/)
+  assert.match(sentence([tram, { ...tram, countdown: 1, leaveIn: 0 }]), /is in 1 minute\.$/)
 })
 
 test('names the line and destination when the second departure is a different line', () => {
-  const said = sentence([
-    { line: '41', towards: 'Pötzleinsdorf', countdown: 9, leaveIn: 3 },
-    { line: '40', towards: 'Herbeckstraße', countdown: 12, leaveIn: 6 },
-  ])
+  const said = sentence([tram, { ...tram, line: '40', towards: 'Herbeckstraße', countdown: 22, leaveIn: 14 }])
+  assert.equal(said, `${START}. Leave home in 10 minutes. After that, line 40 to ${LANG('Herbeckstraße')} leaves in 22 minutes.`)
+})
+
+test('names the stop when the second departure leaves from a different one', () => {
+  const said = sentence([tram, { ...tram, stop: 'Pötzleinsdorf', countdown: 22, leaveIn: 15 }])
   assert.equal(
     said,
-    `Line 41 to ${LANG('Pötzleinsdorf')} leaves in 9 minutes. Leave in 3 minutes. After that, line 40 to ${LANG('Herbeckstraße')} leaves in 12 minutes.`,
+    `${START}. Leave home in 10 minutes. After that, from ${LANG('Pötzleinsdorf')}, line 41 to ${LANG('Schottentor')} leaves in 22 minutes.`,
   )
 })
 
@@ -116,9 +147,12 @@ test('says so when nothing is reachable', () => {
   assert.equal(sentence([]), "I can't see any departures you could reach right now.")
 })
 
-test('XML-escapes text from the API', () => {
-  const said = sentence([{ line: '4<1', towards: `A & B "C" 'D' >`, countdown: 9, leaveIn: 3 }])
-  assert.match(said, /^Line 4&lt;1 to <lang xml:lang="de-DE">A &amp; B &quot;C&quot; &apos;D&apos; &gt;<\/lang> leaves/)
+test('XML-escapes every name', () => {
+  const said = sentence([{ stop: 'A & B', line: '4<1', towards: '"C"', endsAt: `'D' >`, countdown: 9, leaveIn: 3 }])
+  assert.equal(
+    said,
+    `From ${LANG('A &amp; B')}, line 4&lt;1 to ${LANG('&quot;C&quot;')} leaves in 9 minutes, but it only goes as far as ${LANG('&apos;D&apos; &gt;')}. Leave home in 3 minutes.`,
+  )
 })
 
 test('asks Wiener Linien at most once every 15 seconds, and never repeats an older answer', async () => {
@@ -141,9 +175,12 @@ test('asks Wiener Linien at most once every 15 seconds, and never repeats an old
 test('fetches every configured stop, uncached and with a timeout, then builds the sentence', async () => {
   const body = { data: { monitors: [monitor('41', 'Pötzleinsdorf', 'H', [dep(9)])] } }
   const fetched = mock.method(globalThis, 'fetch', async () => Response.json(body))
-  const two = { stops: [...config.stops, { diva: '60200001', walkMinutes: 2, lines: [] }] }
+  const two = { stops: [...config.stops, { diva: '60200001', name: 'Elsewhere', walkMinutes: 2, lines: [] }] }
 
-  assert.equal(await speech(two), `Line 41 to ${LANG('Pötzleinsdorf')} leaves in 9 minutes. Leave in 3 minutes.`)
+  assert.equal(
+    await speech(two),
+    `From ${LANG('Schottentor')}, line 41 to ${LANG('Pötzleinsdorf')} leaves in 9 minutes. Leave home in 3 minutes.`,
+  )
   const [url, init] = fetched.mock.calls[0].arguments
   assert.equal(url, 'https://www.wienerlinien.at/ogd_realtime/monitor?diva=60201184&diva=60200001')
   assert.equal(init?.cache, 'no-store') // Next's own fetch cache would hand out expired answers

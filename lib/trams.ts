@@ -1,9 +1,22 @@
 import defaultConfig from '../trams.config.json' with { type: 'json' }
 
 export type Config = {
-  stops: { diva: string; walkMinutes: number; lines: { name: string; direction: string }[] }[]
+  stops: {
+    diva: string
+    name: string
+    walkMinutes: number
+    // `towards` is where the line normally ends. Trams that end elsewhere are announced as short runs.
+    lines: { name: string; direction: string; towards: string }[]
+  }[]
 }
-export type Departure = { line: string; towards: string; countdown: number; leaveIn: number }
+export type Departure = {
+  stop: string
+  line: string
+  towards: string
+  endsAt?: string // only for a short run
+  countdown: number
+  leaveIn: number
+}
 
 // Only the parts of the Wiener Linien monitor response that we read.
 type Heading = { name: string; towards: string; direction: string }
@@ -18,6 +31,9 @@ export type Monitor = {
 
 const API = 'https://www.wienerlinien.at/ogd_realtime/monitor'
 
+// "Bhf. Meidling S U" becomes "Bhf. Meidling", "Sternwartestraße, Betriebsbhf. Gürtel" becomes "Sternwartestraße".
+const tidy = (name: string) => name.trim().replace(/,\s*Betriebsbhf\..*$/, '').replace(/(\s+[SU])+$/, '')
+
 /** The configured departures I can still reach on foot, soonest first, without duplicates. */
 export function reachable(monitors: Monitor[], config: Config): Departure[] {
   const found = new Map<string, Departure>()
@@ -29,13 +45,21 @@ export function reachable(monitors: Monitor[], config: Config): Departure[] {
       for (const { departureTime: time, vehicle } of line.departures.departure) {
         const name = vehicle?.name ?? line.name
         const direction = vehicle?.direction ?? line.direction
+        const wanted = stop.lines.find((l) => l.name === name && l.direction === direction)
         const leaveIn = time.countdown - stop.walkMinutes
-        if (leaveIn < 0 || !stop.lines.some((l) => l.name === name && l.direction === direction)) continue
+        if (!wanted || leaveIn < 0) continue
         // The same line shows up in several monitors of one stop: the planned time tells its departures apart.
         const key = [diva, name, direction, time.timePlanned ?? time.countdown].join('|')
         if (found.has(key)) continue
-        const towards = (vehicle?.towards ?? line.towards).trim().replace(/(\s+[SU])+$/, '')
-        found.set(key, { line: name, towards, countdown: time.countdown, leaveIn })
+        const endsAt = tidy(vehicle?.towards ?? line.towards)
+        found.set(key, {
+          stop: stop.name,
+          line: name,
+          towards: wanted.towards,
+          ...(endsAt !== wanted.towards && { endsAt }),
+          countdown: time.countdown,
+          leaveIn,
+        })
       }
     }
   }
@@ -45,18 +69,22 @@ export function reachable(monitors: Monitor[], config: Config): Departure[] {
 const XML: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' }
 const esc = (text: string) => text.replace(/[&<>"']/g, (c) => XML[c])
 const minutes = (n: number) => `${n} minute${n === 1 ? '' : 's'}`
-const lineTo = (d: Departure) => `${esc(d.line)} to <lang xml:lang="de-DE">${esc(d.towards)}</lang>`
+const german = (stopName: string) => `<lang xml:lang="de-DE">${esc(stopName)}</lang>`
+const lineTo = (d: Departure) => `line ${esc(d.line)} to ${german(d.towards)}`
+const shortRun = (d: Departure) => (d.endsAt ? `, but it only goes as far as ${german(d.endsAt)}` : '')
 
 /** SSML (without the <speak> wrapper) for the first two departures. */
 export function sentence([first, second]: Departure[]): string {
   if (!first) return "I can't see any departures you could reach right now."
-  const leave = first.leaveIn ? `Leave in ${minutes(first.leaveIn)}.` : 'Leave now!'
-  let said = `Line ${lineTo(first)} leaves in ${minutes(first.countdown)}. ${leave}`
+  const leave = first.leaveIn ? `Leave home in ${minutes(first.leaveIn)}.` : 'Leave now!'
+  let said = `From ${german(first.stop)}, ${lineTo(first)} leaves in ${minutes(first.countdown)}${shortRun(first)}. ${leave}`
   if (second) {
-    const sameLine = second.line === first.line && second.towards === first.towards
+    const sameStop = second.stop === first.stop
+    const sameLine = sameStop && second.line === first.line && second.towards === first.towards
     said += sameLine
-      ? ` The one after that is in ${minutes(second.countdown)}.`
-      : ` After that, line ${lineTo(second)} leaves in ${minutes(second.countdown)}.`
+      ? ` The one after that is in ${minutes(second.countdown)}`
+      : ` After that, ${sameStop ? '' : `from ${german(second.stop)}, `}${lineTo(second)} leaves in ${minutes(second.countdown)}`
+    said += `${shortRun(second)}.`
   }
   return said
 }

@@ -2,8 +2,9 @@
   "stops": [
     {
       "diva": "60201202",
+      "name": "Scheibenbergstraße",
       "walkMinutes": 8,
-      "lines": [{ "name": "41", "direction": "R" }]
+      "lines": [{ "name": "41", "direction": "R", "towards": "Schottentor" }]
     }
   ]
 }
