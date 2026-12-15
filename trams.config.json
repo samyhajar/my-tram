@@ -1,0 +1,9 @@
+{
+  "stops": [
+    {
+      "diva": "60201202",
+      "walkMinutes": 8,
+      "lines": [{ "name": "41", "direction": "R" }]
+    }
+  ]
+}
