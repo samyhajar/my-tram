@@ -3,7 +3,7 @@
     {
       "diva": "60201202",
       "name": "Scheibenbergstraße",
-      "walkMinutes": 8,
+      "walkMinutes": 10,
       "lines": [{ "name": "41", "direction": "R", "towards": "Schottentor" }]
     }
   ]
